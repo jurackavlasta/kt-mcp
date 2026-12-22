@@ -1,0 +1,71 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deployments at once
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SERVER: pocmarana@81.2.237.105
+  # Public host key of the Mitar VPS
+  KNOWN_HOST: |
+    81.2.237.105 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOaZ5xo4zDr+Gwx80w2NLpo/SXfAYPLNvzV/DHfb7bn2
+
+jobs:
+  deploy:
+    # Deploys only when the DEPLOY_ENABLED repository variable is set to true
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build and test
+        run: npm test
+
+      # The server needs these settings to run. They contain passwords: never store them as an artifact or in git.
+      - name: Create .env.production
+        env:
+          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+        run: |
+          [ -n "$ENV_PRODUCTION" ] || { echo "Missing secret ENV_PRODUCTION"; exit 1; }
+          (umask 077; printf '%s\n' "$ENV_PRODUCTION" | tr -d '\r' > .env.production)
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "$KNOWN_HOST" > ~/.ssh/known_hosts
+          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy)
+
+      - name: Upload and start
+        run: |
+          mkdir build
+          cp -r dist package.json package-lock.json build/
+          find build -name '*.test.js' -delete
+          SSH="ssh -i $HOME/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes"
+          # The server runs deploy/ktmcp.sh for this key no matter what command is sent
+          tar -czf - build .env.production | $SSH "$SERVER"
+
+      - name: Clean up secrets
+        if: always()
+        run: rm -f ~/.ssh/deploy .env.production

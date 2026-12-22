@@ -114,7 +114,10 @@ app.all('/mcp', (_req, res) => {
   res.status(405).json({ jsonrpc: '2.0', error: { code: -32601, message: 'Method not allowed' } });
 });
 
-app.listen(config.port, () => {
-  console.log(`kt-mcp listening on :${config.port}`);
+// HOST lets a bare-metal install bind to loopback behind the host's nginx.
+// Docker keeps the default (all interfaces) so the published port works.
+const host = process.env['HOST'] ?? '0.0.0.0';
+app.listen(config.port, host, () => {
+  console.log(`kt-mcp listening on ${host}:${config.port}`);
   console.log(`MCP endpoint (public): ${mcpEndpoint.href}`);
 });
