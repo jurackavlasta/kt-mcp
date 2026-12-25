@@ -12,12 +12,16 @@ concurrency:
 
 permissions:
   contents: read
+  # Lets the automatic GITHUB_TOKEN store the image in GitHub Packages
+  packages: write
 
 env:
-  SERVER: pocmarana@81.2.237.105
-  # Public host key of the Mitar VPS
+  SERVER: deploy@81.2.237.105
+  # Public host key of the server
   KNOWN_HOST: |
     81.2.237.105 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOaZ5xo4zDr+Gwx80w2NLpo/SXfAYPLNvzV/DHfb7bn2
+  # Every version is tagged with its commit
+  IMAGE: ghcr.io/jurackavlasta/kt-mcp:${{ github.sha }}
 
 jobs:
   deploy:
@@ -31,41 +35,47 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@v7
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Build and test
-        run: npm test
+      - name: Test
+        run: npm ci && npm test
 
-      # The server needs these settings to run. They contain passwords: never store them as an artifact or in git.
-      - name: Create .env.production
+      - name: Build image
+        run: docker build -t "$IMAGE" .
+
+      - name: Store image in GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          docker push -q "$IMAGE"
+
+      # The settings contain passwords: they go only to the server, never into the image or git
+      - name: Prepare settings and SSH
         env:
           ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
-        run: |
-          [ -n "$ENV_PRODUCTION" ] || { echo "Missing secret ENV_PRODUCTION"; exit 1; }
-          (umask 077; printf '%s\n' "$ENV_PRODUCTION" | tr -d '\r' > .env.production)
-
-      - name: Set up SSH
-        env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          install -m 700 -d ~/.ssh
+          [ -n "$ENV_PRODUCTION" ] || { echo "Missing secret ENV_PRODUCTION"; exit 1; }
+          umask 077
+          printf '%s\n' "$ENV_PRODUCTION" | tr -d '\r' > deploy/web.env
+          mkdir -p ~/.ssh
           echo "$KNOWN_HOST" > ~/.ssh/known_hosts
-          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy)
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy
 
-      - name: Upload and start
+      - name: Start on the server
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir build
-          cp -r dist package.json package-lock.json build/
-          find build -name '*.test.js' -delete
-          SSH="ssh -i $HOME/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes"
-          # The server runs deploy/ktmcp.sh for this key no matter what command is sent
-          tar -czf - build .env.production | $SSH "$SERVER"
+          SSH="ssh -i $HOME/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes $SERVER"
+          tar -czf - -C deploy compose.yml deploy.sh web.env | $SSH 'cd ~/ktmcp && rm -rf next && mkdir -m 700 next && tar -xzf - -C next'
+          # The token lets the server download the image and expires when this job ends
+          $SSH "bash ~/ktmcp/next/deploy.sh '$IMAGE' '$GITHUB_ACTOR'" <<< "$GITHUB_TOKEN"
 
       - name: Clean up secrets
         if: always()
-        run: rm -f ~/.ssh/deploy .env.production
+        run: rm -f ~/.ssh/deploy deploy/web.env

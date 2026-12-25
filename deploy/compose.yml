@@ -1,0 +1,38 @@
+# How the server runs on the Mitar VPS. The deployment uploads this to ~/ktmcp/ of the deploy user.
+name: ktmcp
+
+services:
+  web:
+    # The exact version (commit) is written to the .env next to this file by the deployment
+    image: ${IMAGE:?}
+    # Settings from the GitHub secret ENV_PRODUCTION. Read by Node itself, Docker would alter $ in passwords.
+    command: ['node', '--env-file=/run/web.env', 'dist/index.js']
+    environment:
+      PORT: 8092
+      STATE_DIR: /data
+    volumes:
+      - ./web.env:/run/web.env:ro
+      # OAuth tokens live outside the image, so a deployment keeps Claude connected
+      - data:/data
+    # Only nginx on the server may connect. Without 127.0.0.1 Docker would bypass the firewall.
+    ports:
+      - '127.0.0.1:8192:8092'
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:8092/healthz']
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+
+volumes:
+  data:
